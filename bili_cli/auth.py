@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Literal
 
 import qrcode
-from bilibili_api.login_v2 import QrCodeLogin, QrCodeLoginEvents
+from bilibili_api.login_v2 import QrCodeLogin, QrCodeLoginChannel, QrCodeLoginEvents
 from bilibili_api.utils.network import Credential
 
 logger = logging.getLogger(__name__)
@@ -123,11 +123,12 @@ def _validate_credential(cred: Credential, require_write: bool = False) -> bool 
 
     Returns:
       - True: credential validated by API
-      - False: credential confirmed invalid or missing required fields
-      - None: validation is indeterminate due to network/runtime issues
+      - False: credential confirmed invalid (auth-rejection response codes)
+      - None: validation is indeterminate (network errors, rate limiting,
+        unknown responses) — callers should keep the credential as best effort
     """
     from bilibili_api import user
-    from bilibili_api.exceptions import NetworkException
+    from bilibili_api.exceptions import NetworkException, ResponseCodeException
 
     if not getattr(cred, "sessdata", ""):
         return False
@@ -138,10 +139,15 @@ def _validate_credential(cred: Credential, require_write: bool = False) -> bool 
         try:
             await user.get_self_info(cred)
             return True
+        except ResponseCodeException as exc:
+            code = getattr(exc, "code", None)
+            if code in {-101, -111}:
+                return False
+            return None
         except NetworkException:
             return None
         except Exception:
-            return False
+            return None
 
     try:
         return asyncio.run(_check())
@@ -381,7 +387,10 @@ async def qr_login() -> Credential:
     Displays a QR code in the terminal, polls until login completes,
     then saves and returns the credential.
     """
-    login = QrCodeLogin()
+    # TV channel: cookies arrive in the JSON response body. The WEB channel
+    # parses cookies out of the callback URL, which bilibili no longer
+    # provides, silently yielding an empty Credential (bilibili-api-python 17.4.1).
+    login = QrCodeLogin(platform=QrCodeLoginChannel.TV)
     await login.generate_qrcode()
 
     # Display QR code in terminal
@@ -395,6 +404,8 @@ async def qr_login() -> Credential:
 
         if state == QrCodeLoginEvents.DONE:
             credential = login.get_credential()
+            if not getattr(credential, "sessdata", ""):
+                raise RuntimeError("登录返回的凭证为空，请重试")
             save_credential(credential)
             print("\n✅ 登录成功！凭证已保存")
             return credential

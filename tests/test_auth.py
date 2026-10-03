@@ -1,11 +1,13 @@
 """Tests for auth module."""
 
+import asyncio
 import json
 import subprocess
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from bilibili_api.exceptions import NetworkException
+from bilibili_api.login_v2 import QrCodeLoginChannel, QrCodeLoginEvents
 from bilibili_api.utils.network import Credential
 
 from bili_cli.auth import (
@@ -17,6 +19,7 @@ from bili_cli.auth import (
     _validate_credential,
     clear_credential,
     get_credential,
+    qr_login,
     save_credential,
 )
 
@@ -95,9 +98,33 @@ def test_validate_valid_credential():
 
 
 def test_validate_expired_credential():
-    with patch("bilibili_api.user.get_self_info", new_callable=AsyncMock, side_effect=Exception("expired")):
+    from bilibili_api.exceptions import ResponseCodeException
+
+    with patch(
+        "bilibili_api.user.get_self_info",
+        new_callable=AsyncMock,
+        side_effect=ResponseCodeException(-101, "账号未登录"),
+    ):
         cred = Credential(sessdata="expired")
         assert _validate_credential(cred) is False
+
+
+def test_validate_rate_limited_is_indeterminate_not_invalid():
+    from bilibili_api.exceptions import ResponseCodeException
+
+    with patch(
+        "bilibili_api.user.get_self_info",
+        new_callable=AsyncMock,
+        side_effect=ResponseCodeException(412, "请求被拦截"),
+    ):
+        cred = Credential(sessdata="valid")
+        assert _validate_credential(cred) is None
+
+
+def test_validate_unknown_error_is_indeterminate_not_invalid():
+    with patch("bilibili_api.user.get_self_info", new_callable=AsyncMock, side_effect=Exception("boom")):
+        cred = Credential(sessdata="valid")
+        assert _validate_credential(cred) is None
 
 
 def test_validate_network_error_returns_none():
@@ -261,3 +288,38 @@ def test_get_qr_terminal_output_prefers_compact_rendering_when_available():
     with patch("bili_cli.auth._supports_unicode_half_blocks", return_value=True), \
          patch("bili_cli.auth._render_compact_qr", return_value="COMPACT_QR"):
         assert _get_qr_terminal_output(DummyLogin()) == "COMPACT_QR"
+
+
+def _make_qr_login_mock(credential: Credential):
+    login = SimpleNamespace(
+        generate_qrcode=AsyncMock(),
+        get_qrcode_terminal=lambda: "DEFAULT_QR",
+        check_state=AsyncMock(return_value=QrCodeLoginEvents.DONE),
+        get_credential=lambda: credential,
+    )
+    return login
+
+
+def test_qr_login_uses_tv_channel_and_saves_valid_credential(tmp_path):
+    cred = Credential(sessdata="tv_sess", bili_jct="tv_jct")
+    login = _make_qr_login_mock(cred)
+    with patch("bili_cli.auth.QrCodeLogin", return_value=login) as mock_cls, \
+         patch("bili_cli.auth.save_credential") as mock_save:
+        result = asyncio.run(qr_login())
+
+    assert result is cred
+    mock_cls.assert_called_once_with(platform=QrCodeLoginChannel.TV)
+    mock_save.assert_called_once_with(cred)
+
+
+def test_qr_login_rejects_empty_credential(tmp_path):
+    login = _make_qr_login_mock(Credential(sessdata="", bili_jct=""))
+    with patch("bili_cli.auth.QrCodeLogin", return_value=login), \
+         patch("bili_cli.auth.save_credential") as mock_save:
+        try:
+            asyncio.run(qr_login())
+        except RuntimeError as exc:
+            assert "凭证为空" in str(exc)
+        else:
+            raise AssertionError("expected RuntimeError for empty credential")
+    mock_save.assert_not_called()
