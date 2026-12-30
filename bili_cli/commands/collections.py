@@ -269,8 +269,9 @@ def history(page: int, count: int, as_json: bool, as_yaml: bool):
     table = Table(title=f"🕘 观看历史  (第 {page} 页)", border_style="blue")
     table.add_column("#", style="dim", width=4)
     table.add_column("标识", style="cyan", width=14)
-    table.add_column("标题", max_width=36)
+    table.add_column("标题", max_width=32)
     table.add_column("UP主", width=12)
+    table.add_column("已看/时长", width=18)
     table.add_column("观看时间", width=12)
 
     for i, v in enumerate(vlist[:count], 1):
@@ -281,11 +282,17 @@ def history(page: int, count: int, as_json: bool, as_yaml: bool):
             view_time = datetime.fromtimestamp(view_at).strftime("%m-%d %H:%M")
         else:
             view_time = "-"
+        progress = payloads.normalize_history_item(v)
+        progress_label = (
+            f"{progress['progress']} / {progress['duration']}"
+            f" ({progress['progress_percent']:.1f}%)"
+        )
         table.add_row(
             str(i),
             history_info.get("bvid") or v.get("bvid", "") or str(history_info.get("oid", "")),
-            (v.get("title", "") or v.get("name", ""))[:36],
+            (v.get("title", "") or v.get("name", ""))[:32],
             (owner.get("name", "") or v.get("author_name", "") or v.get("author", ""))[:12],
+            progress_label,
             view_time,
         )
 

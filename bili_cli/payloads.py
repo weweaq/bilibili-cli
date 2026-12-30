@@ -187,12 +187,22 @@ def normalize_history_item(item: dict[str, Any]) -> dict[str, Any]:
     owner = item.get("owner", {}) if isinstance(item.get("owner"), dict) else {}
     view_at = _to_int(history.get("view_at", item.get("view_at", 0)), 0)
     viewed_at = datetime.fromtimestamp(view_at).isoformat() if view_at > 0 else ""
+    progress_seconds = _to_int(item.get("progress", history.get("progress", 0)), 0)
+    duration_seconds = _to_int(item.get("duration", item.get("length", 0)), 0)
+    progress_percent = (
+        round(progress_seconds / duration_seconds * 100, 1) if duration_seconds > 0 else 0.0
+    )
     return {
         "id": str(history.get("bvid") or item.get("bvid") or history.get("oid") or ""),
         "bvid": history.get("bvid") or item.get("bvid", ""),
         "title": item.get("title", "") or item.get("name", ""),
         "author": owner.get("name", "") or item.get("author_name", "") or item.get("author", ""),
         "viewed_at": viewed_at,
+        "duration_seconds": duration_seconds,
+        "duration": _format_duration(duration_seconds),
+        "progress_seconds": progress_seconds,
+        "progress": _format_duration(progress_seconds),
+        "progress_percent": progress_percent,
     }
 
 
